@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>X-Ray Mirror</title>
+<style>
+  :root{
+    --film:#04090f;
+    --glass:rgba(8,18,28,.72);
+    --line:rgba(127,220,255,.28);
+    --bone:#7fdcff;
+    --ink:#d6f1ff;
+    --dim:#7c97a8;
+  }
+  *{box-sizing:border-box;margin:0}
+  html,body{height:100%;background:var(--film);color:var(--ink);
+    font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+
+  #app{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+
+  /* The stage is mirrored as one unit, so video, skull and bones always stay aligned */
+  #stage{position:relative;width:100vw;height:56.25vw;max-height:100vh;
+    transform:scaleX(-1);background:#000;overflow:hidden}
+  #stage > *{position:absolute;inset:0;width:100%;height:100%}
+  #cam{object-fit:fill}
+  .look-natural #cam{filter:none}
+  .look-xray #cam{filter:grayscale(1) contrast(1.35) brightness(.62) sepia(1) hue-rotate(165deg) saturate(2.4)}
+  .look-thermal #cam{filter:grayscale(1) contrast(1.5) brightness(.9) sepia(1) hue-rotate(-52deg) saturate(5)}
+  .look-night #cam{filter:grayscale(1) contrast(1.3) brightness(.85) sepia(1) hue-rotate(58deg) saturate(4)}
+
+  #scan{pointer-events:none;
+    background:repeating-linear-gradient(0deg,rgba(100,210,255,.05) 0 1px,transparent 1px 3px);
+    box-shadow:inset 0 0 160px rgba(0,0,0,.75)}
+  #scan::after{content:"";position:absolute;left:0;right:0;top:-20%;height:20%;
+    background:linear-gradient(to bottom,transparent,rgba(127,220,255,.16),transparent);
+    animation:sweep 5s linear infinite}
+  @keyframes sweep{to{top:100%}}
+  @media (prefers-reduced-motion:reduce){#scan::after{animation:none;display:none}}
+
+  /* Controls */
+  #ui{position:fixed;left:0;right:0;top:0;z-index:5;
+    padding:calc(env(safe-area-inset-top,0px) + 10px) 12px 0;
+    display:flex;flex-wrap:wrap;gap:8px;align-items:center;pointer-events:none}
+  #ui > *{pointer-events:auto}
+  button,select,summary{font:inherit;color:var(--ink)}
+  .pill,select,summary,#snap{background:var(--glass);border:1px solid var(--line);
+    border-radius:999px;padding:8px 14px;backdrop-filter:blur(8px);cursor:pointer}
+  .pill[aria-pressed="true"]{background:rgba(127,220,255,.2);border-color:var(--bone);color:#fff}
+  :focus-visible{outline:2px solid var(--bone);outline-offset:2px}
+  details{position:relative}
+  summary{list-style:none}
+  summary::-webkit-details-marker{display:none}
+  #align{position:absolute;top:calc(100% + 8px);left:0;width:260px;padding:14px;
+    background:var(--glass);border:1px solid var(--line);border-radius:14px;backdrop-filter:blur(10px)}
+  #align label{display:block;color:var(--dim);font-size:13px;margin-top:8px}
+  #align input{width:100%}
+  #align button{margin-top:12px;width:100%}
+  #hud{position:fixed;left:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);z-index:5;
+    color:var(--dim);font-size:13px;pointer-events:none}
+
+  #intro{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:18px;padding:28px;text-align:center;background:var(--film)}
+  #intro h1{font-size:clamp(34px,8vw,64px);font-weight:300;letter-spacing:-.02em;line-height:1.05}
+  #intro p{max-width:34ch;color:var(--dim)}
+  #go{background:var(--bone);color:#04202c;border:0;border-radius:999px;padding:14px 30px;
+    font-weight:600;font-size:16px;cursor:pointer}
+  #intro[hidden]{display:none}
+  #msg{min-height:1.4em;color:#ffb36b;font-size:14px;max-width:40ch}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="app">
+  <div id="stage" class="look-xray">
+    <video id="cam" playsinline muted></video>
+    <canvas id="gl"></canvas>
+    <canvas id="ov"></canvas>
+    <div id="scan"></div>
+  </div>
+</div>
+
+<div id="ui">
+  <button class="pill" data-mode="skull" aria-pressed="true">Skull</button>
+  <button class="pill" data-mode="hands" aria-pressed="true">Hands</button>
+  <button class="pill" data-mode="body" aria-pressed="false">Body</button>
+  <select id="look" aria-label="Look">
+    <option value="xray">X-ray</option>
+    <option value="thermal">Thermal</option>
+    <option value="night">Night vision</option>
+    <option value="natural">Natural</option>
+  </select>
+  <select id="style" aria-label="Skull style">
+    <option value="xray">Skull: x-ray</option>
+    <option value="bone">Skull: bone</option>
+  </select>
+  <details>
+    <summary>Align skull</summary>
+    <div id="align">
+      <label>Size <input id="s-scale" type="range" min="0.6" max="1.5" step="0.01" value="1"></label>
+      <label>Up / down <input id="s-y" type="range" min="-5" max="5" step="0.1" value="0"></label>
+      <label>Forward / back <input id="s-z" type="range" min="-5" max="5" step="0.1" value="0"></label>
+      <label>Tilt <input id="s-tilt" type="range" min="-30" max="30" step="1" value="0"></label>
+      <button class="pill" id="flip">Turn around</button>
+      <label>Skull facing backwards? Tap Turn around.</label>
+    </div>
+  </details>
+  <button class="pill" id="snap">Save photo</button>
+</div>
+<div id="hud"></div>
+
+<div id="intro">
+  <h1>X-ray mirror</h1>
+  <p>Your camera feed is processed in this browser tab and is never uploaded. This is a visual effect, not a medical scan.</p>
+  <button id="go">Start camera</button>
+  <div id="msg" role="status"></div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import {GLTFLoader} from "three/addons/loaders/GLTFLoader.js";
+import {DRACOLoader} from "three/addons/loaders/DRACOLoader.js";
+import {FaceLandmarker, HandLandmarker, PoseLandmarker, FilesetResolver}
+  from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const $ = s => document.querySelector(s);
+const stage = $("#stage"), video = $("#cam"), glc = $("#gl"), ov = $("#ov");
+const octx = ov.getContext("2d");
+const hud = $("#hud"), msg = $("#msg");
+const tasks = new Map();
+let status = "";
+function setStatus(key, text) {
+  if (text) tasks.set(key, text); else tasks.delete(key);
+  status = [...tasks.values()].join(" · "); hud.textContent = status;
+}
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const G = "https://storage.googleapis.com/mediapipe-models/";
+const MODEL_URL = {
+  face: G + "face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+  hand: G + "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+  pose: G + "pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"
+};
+const MODE_MODEL = {skull: "face", hands: "hand", body: "pose"};
+
+// Real 3D skull: your own skull.glb (same folder as this page) wins, otherwise a free CC0 skull scan.
+const SKULL_URLS = [
+  "skull.glb",
+  "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/ScatteringSkull/glTF-Binary/ScatteringSkull.glb"
+];
+
+const state = {skull: true, hands: true, body: false};
+const models = {};
+const loading = {};
+let fileset, running = false;
+
+/* ---------- Trackers (lazy: a model loads only when its mode is on) ---------- */
+async function build(Cls, url, extra) {
+  for (const delegate of ["GPU", "CPU"]) {
+    try {
+      return await Cls.createFromOptions(fileset, {
+        baseOptions: {modelAssetPath: url, delegate}, runningMode: "VIDEO", ...extra});
+    } catch (e) { console.warn(Cls.name, delegate, e); }
+  }
+  throw new Error("Could not load the " + Cls.name + " model. Check your internet connection.");
+}
+function ensure(name) {
+  if (!loading[name]) loading[name] = (async () => {
+    fileset ??= await FilesetResolver.forVisionTasks(WASM);
+    if (name === "face") models.face = await build(FaceLandmarker, MODEL_URL.face,
+      {numFaces: 1, outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true});
+    if (name === "hand") models.hand = await build(HandLandmarker, MODEL_URL.hand, {numHands: 2});
+    if (name === "pose") models.pose = await build(PoseLandmarker, MODEL_URL.pose, {numPoses: 1});
+  })().catch(e => { delete loading[name]; throw e; });
+  return loading[name];
+}
+async function loadActive() {
+  for (const mode of ["skull", "hands", "body"].filter(m => state[m])) {
+    setStatus("trk", "Loading " + mode + " tracker (first time only, then cached)…");
+    try { await ensure(MODE_MODEL[mode]); }
+    catch (e) { setStatus("trk", e.message + " Toggle " + mode + " off and on to retry."); return; }
+    running = true;                 // start as soon as the first tracker is ready
+  }
+  setStatus("trk", "");
+}
+
+/* ---------- Three.js scene ---------- */
+const renderer = new THREE.WebGLRenderer({canvas: glc, alpha: true, antialias: true, preserveDrawingBuffer: true});
+renderer.setClearColor(0x000000, 0);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(63, 4 / 3, 1, 10000); // 63° is the FOV MediaPipe assumes
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.3));
+const sun = new THREE.DirectionalLight(0xffffff, 2.4); sun.position.set(20, 40, 60); scene.add(sun);
+
+const root = new THREE.Group(); root.visible = false; scene.add(root);   // follows the face
+const rig = new THREE.Group(); root.add(rig);                            // user alignment
+
+function makeBoneMat(side) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side,
+    uniforms: {tint: {value: new THREE.Color(0x9fe9ff)}},
+    vertexShader: `
+      varying vec3 vN; varying vec3 vV;
+      void main(){
+        vN = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position,1.0);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform vec3 tint; varying vec3 vN; varying vec3 vV;
+      void main(){
+        vec3 n = normalize(vN); if(!gl_FrontFacing) n = -n;
+        vec3 v = normalize(vV);
+        float f = pow(1.0 - abs(dot(n, v)), 1.6);
+        float lam = max(dot(n, normalize(vec3(.3,.55,.8))), 0.0);
+        gl_FragColor = vec4(tint * (0.16 + f*1.35 + lam*.5), 0.14 + f*.6 + lam*.18);
+      }`
+  });
+}
+const boneMat = makeBoneMat(THREE.FrontSide), boneMatDS = makeBoneMat(THREE.DoubleSide);
+const holeMat = new THREE.MeshBasicMaterial({color: 0x000000, transparent: true, opacity: .88, depthWrite: false});
+
+/* Basic procedural skull: only used if the real skull model cannot be loaded */
+const skull = new THREE.Group(); rig.add(skull);
+function ell(rx, ry, rz, x, y, z, mat = boneMat, order = 1) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 28), mat);
+  m.scale.set(rx, ry, rz); m.position.set(x, y, z); m.renderOrder = order; skull.add(m); return m;
+}
+function teeth(parent, y, z) {
+  for (let i = -4; i <= 3; i++) {
+    const x = (i + .5) * .62;
+    const t = new THREE.Mesh(new THREE.BoxGeometry(.52, 1, .45), boneMat);
+    t.position.set(x, y, z - x * x * .13); t.rotation.y = -x * .08; t.renderOrder = 1; parent.add(t);
+  }
+}
+ell(7.2, 7.8, 9.0, 0, 3.2, -2.2);
+ell(4.6, 3.2, 3.6, 0, -1.4, 3.4);
+ell(2.3, 1.4, 2.0, -5.2, .2, 3.0); ell(2.3, 1.4, 2.0, 5.2, .2, 3.0);
+ell(1.9, 1.6, 1.1, -3.1, 1.7, 5.2, holeMat, 2); ell(1.9, 1.6, 1.1, 3.1, 1.7, 5.2, holeMat, 2);
+ell(.9, 1.4, .7, 0, -1.2, 6.1, holeMat, 2);
+teeth(skull, -4.1, 5.0);
+const jaw = new THREE.Group(); jaw.position.set(0, -1.5, -1.0); skull.add(jaw);
+{
+  const half = [[5.3,.3,0],[5.0,-2.6,.2],[4.7,-4.8,.6],[3.6,-6.1,3.2],[2.0,-6.9,5.4],[0,-7.1,6.2]];
+  const pts = [...half.map(([x,y,z]) => new THREE.Vector3(-x,y,z)),
+               ...half.slice(0,-1).reverse().map(([x,y,z]) => new THREE.Vector3(x,y,z))];
+  const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 64, .55, 8), boneMat);
+  tube.renderOrder = 1; jaw.add(tube); teeth(jaw, -3.7, 5.8);
+}
+let activeJaw = {obj: jaw, dir: 1};
+
+/* ---------- Real skull model ---------- */
+const place = new THREE.Group(); place.position.set(0, .75, -2.0); rig.add(place);
+const modelPivot = new THREE.Group(); place.add(modelPivot);
+let modelMeshes = [], style = "xray", pivotBase = 0, flipped = false;
+
+const gltfLoader = new GLTFLoader();
+const draco = new DRACOLoader();
+draco.setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/");
+gltfLoader.setDRACOLoader(draco);
+
+function applyStyle() {
+  for (const m of modelMeshes) m.material = style === "xray" ? boneMatDS : m.userData.solid;
+}
+function updatePivot() { modelPivot.rotation.y = pivotBase + (flipped ? Math.PI : 0); }
+
+function mountModel(obj) {
+  const meshes = [];
+  obj.traverse(o => { if (o.isMesh) meshes.push(o); });
+  if (!meshes.length) throw new Error("Model has no meshes");
+  obj.updateMatrixWorld(true);
+  const isStand = m => /^(stand|base|plinth|pedestal|floor|ground|plane)/i.test(m.name);
+  const box = new THREE.Box3();
+  meshes.forEach(m => { if (!isStand(m)) box.expandByObject(m); });
+  if (box.isEmpty()) box.setFromObject(obj);
+  const ctr = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  obj.position.sub(ctr); obj.updateMatrixWorld(true);
+  meshes.filter(isStand).forEach(m => { m.visible = false; });
+
+  // Is there a separate lower jaw in the file? Then it can open and close with you.
+  let jawNode = null;
+  obj.traverse(o => { if (!jawNode && o !== obj && /mandible|jaw|lower/i.test(o.name)) jawNode = o; });
+  let jawInfo = null;
+  pivotBase = 0;
+  if (jawNode) {
+    const inside = m => { for (let p = m; p; p = p.parent) if (p === jawNode) return true; return false; };
+    const jb = new THREE.Box3().setFromObject(jawNode);
+    const js = jb.getSize(new THREE.Vector3()), jc = jb.getCenter(new THREE.Vector3());
+    const rest = new THREE.Box3();
+    meshes.forEach(m => { if (m.visible && !inside(m)) rest.expandByObject(m); });
+    const rc = rest.isEmpty() ? new THREE.Vector3() : rest.getCenter(new THREE.Vector3());
+    const frontSign = jc.z >= rc.z ? 1 : -1;
+    const hinge = new THREE.Vector3(jc.x, jb.max.y - js.y * .12,
+      frontSign > 0 ? jb.min.z + js.z * .1 : jb.max.z - js.z * .1);
+    const P = jawNode.parent, hl = P.worldToLocal(hinge.clone());
+    const jp = new THREE.Group(); jp.position.copy(hl); P.add(jp); jp.add(jawNode); jawNode.position.sub(hl);
+    jawInfo = {obj: jp, dir: frontSign};
+    if (frontSign < 0) pivotBase = Math.PI;           // make the face point at the camera
+  } else if (size.x > size.z * 1.2) {
+    pivotBase = Math.PI / 2;                          // long axis was sideways
+  }
+
+  for (const m of meshes) {
+    const o = Array.isArray(m.material) ? m.material[0] : m.material;
+    m.userData.solid = new THREE.MeshStandardMaterial({
+      map: o.map || null, normalMap: o.normalMap || null, color: o.map ? 0xffffff : 0xe4dac4,
+      roughness: .72, metalness: 0, side: THREE.DoubleSide});
+    m.frustumCulled = false; m.renderOrder = 1;
+  }
+  const holder = new THREE.Group(); holder.add(obj); holder.scale.setScalar(19.5 / size.y); // adult skull ≈ 19.5 cm tall
+  modelPivot.clear(); modelPivot.add(holder);
+  modelMeshes = meshes.filter(m => m.visible);
+  updatePivot(); applyStyle();
+  skull.visible = false;
+  if (jawInfo) activeJaw = jawInfo;
+  return !!jawInfo;
+}
+
+async function loadSkullModel() {
+  setStatus("mdl", "Loading real skull model…");
+  let gltf = null;
+  for (const url of SKULL_URLS) {
+    try { gltf = await gltfLoader.loadAsync(url); break; } catch (e) { console.warn("skull model", url, e); }
+  }
+  try {
+    if (!gltf) throw new Error("none");
+    const hasJaw = mountModel(gltf.scene);
+    setStatus("mdl", hasJaw ? "" : "Skull loaded (this model has no separate jaw, so the jaw stays still).");
+    if (!hasJaw) setTimeout(() => setStatus("mdl", ""), 7000);
+  } catch (e) {
+    console.error(e);
+    setStatus("mdl", "Could not load the real skull model, showing the basic one.");
+    setTimeout(() => setStatus("mdl", ""), 7000);
+  }
+}
+
+/* ---------- Alignment ---------- */
+const align = {scale: 1, y: 0, z: 0, tilt: 0};
+function applyAlign() {
+  rig.scale.setScalar(align.scale); rig.position.set(0, align.y, align.z);
+  rig.rotation.x = THREE.MathUtils.degToRad(align.tilt);
+}
+for (const [id, key] of [["s-scale","scale"],["s-y","y"],["s-z","z"],["s-tilt","tilt"]])
+  $("#" + id).oninput = e => { align[key] = +e.target.value; applyAlign(); };
+$("#flip").onclick = () => { flipped = !flipped; updatePivot(); };
+$("#style").onchange = e => { style = e.target.value; applyStyle(); };
+
+/* ---------- Face tracking -> skull ---------- */
+const M = new THREE.Matrix4(), tP = new THREE.Vector3(), tQ = new THREE.Quaternion(), tS = new THREE.Vector3();
+let haveFace = false, missing = 0, jawAmt = 0;
+function applyFace(res) {
+  const m = res.facialTransformationMatrixes?.[0];
+  if (!m) { if (++missing > 8) { root.visible = false; haveFace = false; } return; }
+  missing = 0;
+  M.fromArray(m.data); M.decompose(tP, tQ, tS);
+  if (!haveFace) { root.position.copy(tP); root.quaternion.copy(tQ); haveFace = true; }
+  else {
+    // speed-adaptive smoothing: steady when you hold still, almost no lag when you move fast
+    const aP = THREE.MathUtils.clamp(.4 + root.position.distanceTo(tP) * .18, .4, .95);
+    const aR = THREE.MathUtils.clamp(.35 + root.quaternion.angleTo(tQ) * 5, .35, .95);
+    root.position.lerp(tP, aP); root.quaternion.slerp(tQ, aR);
+  }
+  root.visible = true;
+  const open = res.faceBlendshapes?.[0]?.categories?.find(c => c.categoryName === "jawOpen")?.score ?? 0;
+  jawAmt += (Math.min(1, open * 1.3) * .6 - jawAmt) * .55;
+  activeJaw.obj.rotation.x = jawAmt * activeJaw.dir;
+}
+
+/* ---------- 2D bones for hands and body ---------- */
+function glow() { octx.shadowColor = "rgba(80,210,255,.9)"; octx.shadowBlur = 10; }
+function dot(p, r) { octx.beginPath(); octx.arc(p.x, p.y, r, 0, 7); octx.fill(); }
+const lerp = (a, b, t) => ({x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t});
+
+// A bone drawn like a radiograph: wide ends, narrow shaft, small gap at each joint
+function bone(a, b, k = 1, gap = .06) {
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy); if (len < 3) return;
+  const ux = dx / len, uy = dy / len, nx = -uy, ny = ux;
+  const w = Math.min(Math.max(4, len * .26), 20) * k;
+  const g = len * gap, ax = a.x + ux * g, ay = a.y + uy * g, bx = b.x - ux * g, by = b.y - uy * g;
+  const we = w * .6, wm = w * .34, c = 2 * wm - we, mx = (ax + bx) / 2, my = (ay + by) / 2;
+  octx.beginPath();
+  octx.moveTo(ax + nx * we, ay + ny * we);
+  octx.quadraticCurveTo(mx + nx * c, my + ny * c, bx + nx * we, by + ny * we);
+  octx.quadraticCurveTo(bx + ux * we * 1.35, by + uy * we * 1.35, bx - nx * we, by - ny * we);
+  octx.quadraticCurveTo(mx - nx * c, my - ny * c, ax - nx * we, ay - ny * we);
+  octx.quadraticCurveTo(ax - ux * we * 1.35, ay - uy * we * 1.35, ax + nx * we, ay + ny * we);
+  octx.closePath();
+  octx.fillStyle = "rgba(185,232,255,.30)"; octx.fill();
+  octx.lineWidth = 1.6; octx.lineJoin = "round"; octx.strokeStyle = "rgba(240,252,255,.92)"; octx.stroke();
+  octx.beginPath(); octx.moveTo(ax, ay); octx.lineTo(bx, by);                    // dense core of the shaft
+  octx.lineWidth = Math.max(1, w * .13); octx.strokeStyle = "rgba(255,255,255,.35)"; octx.stroke();
+}
+
+const HAND_BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,9],[9,10],[10,11],[11,12],
+  [0,13],[13,14],[14,15],[15,16],[0,17],[17,18],[18,19],[19,20]];
+const META = new Set(["0-1","0-5","0-9","0-13","0-17"]);
+function drawHands(res, w, h) {
+  glow();
+  for (const lm of res.landmarks || []) {
+    const P = lm.map(p => ({x: p.x * w, y: p.y * h}));
+    for (const [a, b] of HAND_BONES) bone(P[a], P[b], META.has(a + "-" + b) ? .7 : 1, META.has(a + "-" + b) ? .05 : .07);
+    const span = Math.hypot(P[9].x - P[0].x, P[9].y - P[0].y) || 1;
+    const dir = {x: (P[9].x - P[0].x) / span, y: (P[9].y - P[0].y) / span};
+    const perp = {x: -dir.y, y: dir.x};
+    octx.fillStyle = "rgba(225,250,255,.8)";                    // carpal bones
+    for (let i = 0; i < 6; i++) {
+      const r = i % 2 ? 1 : -1, t = .1 + Math.floor(i / 2) * .13, sp = i < 2 ? .6 : 1;
+      dot({x: P[0].x + dir.x * span * t + perp.x * span * .13 * r * sp,
+           y: P[0].y + dir.y * span * t + perp.y * span * .13 * r * sp}, span * .055);
+    }
+    const start = {x: P[0].x - dir.x * span * 1.3, y: P[0].y - dir.y * span * 1.3};  // radius + ulna
+    for (const o of [-1, 1]) {
+      const off = span * .12 * o;
+      bone({x: start.x + perp.x * off, y: start.y + perp.y * off},
+           {x: P[0].x + perp.x * off * .7, y: P[0].y + perp.y * off * .7}, .9, .03);
+    }
+  }
+}
+
+function drawBody(res, w, h) {
+  const lm = res.landmarks?.[0]; if (!lm) return;
+  const P = i => ({x: lm[i].x * w, y: lm[i].y * h});
+  const V = i => (lm[i].visibility ?? 1) > .5;
+  glow();
+  const hasS = V(11) && V(12), hasH = V(23) && V(24);
+  if (hasS) {
+    const a = P(11), b = P(12), mS = lerp(a, b, .5);
+    bone(a, b, .6, .02);
+    if (V(0)) bone(mS, lerp(mS, P(0), .55), .8, .02);
+    if (hasH) {
+      const c = P(23), d = P(24), mH = lerp(c, d, .5);
+      const sw = Math.hypot(a.x - b.x, a.y - b.y), ang = Math.atan2(b.y - a.y, b.x - a.x);
+      octx.fillStyle = "rgba(235,252,255,.9)";
+      for (let i = 0; i <= 16; i++) dot(lerp(mS, mH, .04 + i * .055), Math.max(2, sw * .03));
+      octx.strokeStyle = "rgba(200,245,255,.6)"; octx.lineWidth = Math.max(2, sw * .025);
+      for (let i = 0; i < 7; i++) {
+        const p = lerp(mS, mH, .1 + i * .075), rx = sw * (.42 - i * .012);
+        octx.beginPath(); octx.ellipse(p.x, p.y, rx, rx * .3, ang, 0, 7); octx.stroke();
+      }
+      bone(lerp(mS, mH, .1), lerp(mS, mH, .42), .45, .02);
+      const hw = Math.hypot(c.x - d.x, c.y - d.y), pc = lerp(mH, mS, .05);
+      octx.beginPath(); octx.ellipse(pc.x, pc.y, hw * .75, hw * .38, Math.atan2(d.y - c.y, d.x - c.x), 0, 7);
+      octx.lineWidth = Math.max(3, hw * .08); octx.stroke();
+    }
+  }
+  for (const [a, b] of [[11,13],[13,15],[12,14],[14,16],[23,25],[25,27],[24,26],[26,28]])
+    if (V(a) && V(b)) bone(P(a), P(b), .8, .04);
+  if (!state.skull && V(7) && V(8)) {
+    const e1 = P(7), e2 = P(8), c = lerp(e1, e2, .5), r = Math.hypot(e1.x - e2.x, e1.y - e2.y) * .62;
+    octx.strokeStyle = "rgba(255,255,255,.9)"; octx.lineWidth = Math.max(2, r * .12);
+    octx.beginPath(); octx.ellipse(c.x, c.y, r, r * 1.25, 0, 0, 7); octx.stroke();
+  }
+}
+
+/* ---------- Main loop ---------- */
+let lastTime = -1, frames = 0, fpsAt = performance.now(), tick = 0, lastHands = null, lastPose = null;
+function loop() {
+  requestAnimationFrame(loop);
+  if (!running || video.readyState < 2 || video.currentTime === lastTime) return;
+  lastTime = video.currentTime; tick++;
+  const t = performance.now(), w = ov.width, h = ov.height;
+  octx.clearRect(0, 0, w, h);
+  try {
+    if (state.skull && models.face) applyFace(models.face.detectForVideo(video, t)); else root.visible = false;
+    // hands and body take turns on alternate frames so the face always updates at full speed
+    if (state.hands && models.hand && (tick % 2 === 0 || !lastHands)) lastHands = models.hand.detectForVideo(video, t);
+    if (state.body && models.pose && (tick % 2 === 1 || !lastPose)) lastPose = models.pose.detectForVideo(video, t);
+    if (state.hands && lastHands) drawHands(lastHands, w, h);
+    if (state.body && lastPose) drawBody(lastPose, w, h);
+  } catch (e) { console.error(e); }
+  renderer.render(scene, camera);
+  if (++frames === 30) {
+    hud.textContent = (status ? status + " · " : "") + Math.round(30000 / (performance.now() - fpsAt)) + " fps";
+    frames = 0; fpsAt = performance.now();
+  }
+}
+loop();
+
+/* ---------- Layout, camera and controls ---------- */
+function fit() {
+  const ar = (video.videoWidth || 4) / (video.videoHeight || 3);
+  let w = innerWidth, h = innerHeight;
+  if (w / h > ar) w = h * ar; else h = w / ar;
+  stage.style.width = w + "px"; stage.style.height = h + "px"; stage.style.maxHeight = "none";
+}
+addEventListener("resize", fit);
+
+$("#go").onclick = async () => {
+  msg.textContent = "";
+  try {
+    if (!navigator.mediaDevices?.getUserMedia)
+      throw new Error("Camera access needs HTTPS or localhost. Open this page from a secure address.");
+    $("#go").disabled = true; $("#go").textContent = "Starting…";
+    const stream = await navigator.mediaDevices.getUserMedia(
+      {video: {facingMode: "user", width: {ideal: 640}, height: {ideal: 480}, frameRate: {ideal: 30}}, audio: false});
+    video.srcObject = stream; await video.play();
+    const vw = video.videoWidth, vh = video.videoHeight;
+    ov.width = vw; ov.height = vh;
+    renderer.setPixelRatio(1); renderer.setSize(vw, vh, false);
+    camera.aspect = vw / vh; camera.updateProjectionMatrix();
+    fit(); applyAlign();
+    $("#intro").hidden = true;
+    loadActive();
+    loadSkullModel();
+  } catch (e) {
+    console.error(e);
+    $("#go").disabled = false; $("#go").textContent = "Try again";
+    msg.textContent = e.name === "NotAllowedError"
+      ? "Camera blocked. Allow camera access for this page in your browser settings, then try again."
+      : e.message;
+  }
+};
+
+document.querySelectorAll(".pill[data-mode]").forEach(btn => {
+  btn.onclick = async () => {
+    const mode = btn.dataset.mode;
+    state[mode] = !state[mode];
+    btn.setAttribute("aria-pressed", state[mode]);
+    if (mode === "hands" && !state.hands) lastHands = null;
+    if (mode === "body" && !state.body) lastPose = null;
+    if (state[mode] && running) {
+      setStatus("t-" + mode, "Loading " + mode + " tracker…");
+      try { await ensure(MODE_MODEL[mode]); setStatus("t-" + mode, ""); }
+      catch (e) { setStatus("t-" + mode, e.message); }
+    }
+  };
+});
+$("#look").onchange = e => { stage.className = "look-" + e.target.value; };
+
+function snapshot() {
+  const w = ov.width, h = ov.height, c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const g = c.getContext("2d");
+  g.save(); g.translate(w, 0); g.scale(-1, 1);
+  if ("filter" in g) g.filter = getComputedStyle(video).filter;
+  g.drawImage(video, 0, 0, w, h);
+  if ("filter" in g) g.filter = "none";
+  renderer.render(scene, camera);
+  g.drawImage(glc, 0, 0, w, h); g.drawImage(ov, 0, 0, w, h);
+  g.restore();
+  const a = document.createElement("a");
+  a.download = "xray-mirror-" + Date.now() + ".png"; a.href = c.toDataURL("image/png"); a.click();
+}
+$("#snap").onclick = snapshot;
+addEventListener("keydown", e => {
+  if (["SELECT", "INPUT"].includes(document.activeElement?.tagName)) return;
+  if (e.key === "s") snapshot();
+  const m = {1: "skull", 2: "hands", 3: "body"}[e.key];
+  if (m) document.querySelector(`[data-mode=${m}]`).click();
+});
+</script>
+</body>
+</html>
