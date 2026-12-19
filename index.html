@@ -119,6 +119,8 @@ const $ = s => document.querySelector(s);
 const stage = $("#stage"), video = $("#cam"), glc = $("#gl"), ov = $("#ov");
 const octx = ov.getContext("2d");
 const hud = $("#hud"), msg = $("#msg");
+let status = "";
+const setStatus = t => { status = t; hud.textContent = t; };
 
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const G = "https://storage.googleapis.com/mediapipe-models/";
@@ -155,13 +157,13 @@ function ensure(name) {
   return loading[name];
 }
 async function loadActive() {
-  for (const [mode, on] of Object.entries(state)) {
-    if (!on) continue;
-    hud.textContent = "Loading " + mode + " tracker…";
+  for (const mode of ["skull", "hands", "body"].filter(m => state[m])) {
+    setStatus("Loading " + mode + " tracker (first time only, then it is cached)…");
     try { await ensure(MODE_MODEL[mode]); }
-    catch (e) { hud.textContent = e.message + " Toggle " + mode + " off and on to retry."; return; }
+    catch (e) { setStatus(e.message + " Toggle " + mode + " off and on to retry."); return; }
+    running = true;                 // start as soon as the first tracker is ready
   }
-  hud.textContent = "";
+  setStatus("");
 }
 
 /* ---------- Three.js: the skull, positioned by MediaPipe's face transform ---------- */
@@ -332,7 +334,7 @@ function loop() {
     if (state.body && models.pose) drawBody(models.pose.detectForVideo(video, t), w, h);
   } catch (e) { console.error(e); }
   renderer.render(scene, camera);
-  if (++frames === 30) { hud.textContent = Math.round(30000 / (performance.now() - fpsAt)) + " fps"; frames = 0; fpsAt = performance.now(); }
+  if (++frames === 30) { hud.textContent = (status ? status + " · " : "") + Math.round(30000 / (performance.now() - fpsAt)) + " fps"; frames = 0; fpsAt = performance.now(); }
 }
 loop();
 
@@ -360,8 +362,7 @@ $("#go").onclick = async () => {
     camera.aspect = vw / vh; camera.updateProjectionMatrix();
     fit(); applyAlign();
     $("#intro").hidden = true;
-    await loadActive();
-    running = true;
+    loadActive();
   } catch (e) {
     console.error(e);
     $("#go").disabled = false; $("#go").textContent = "Try again";
@@ -377,9 +378,9 @@ document.querySelectorAll(".pill[data-mode]").forEach(btn => {
     state[mode] = !state[mode];
     btn.setAttribute("aria-pressed", state[mode]);
     if (state[mode] && running) {
-      hud.textContent = "Loading " + mode + " tracker…";
-      try { await ensure(MODE_MODEL[mode]); hud.textContent = ""; }
-      catch (e) { hud.textContent = e.message; }
+      setStatus("Loading " + mode + " tracker…");
+      try { await ensure(MODE_MODEL[mode]); setStatus(""); }
+      catch (e) { setStatus(e.message); }
     }
   };
 });
